@@ -397,6 +397,32 @@ $('#btnStop').onclick = () => {
   $('#btnStart').disabled = false; $('#btnStop').disabled = true; $('#btnCam').disabled = false;
 };
 
+/* ---------- 設定の保存 ---------- */
+const SETTING_IDS = ['facing', 'mic', 'wmin', 'wmax', 'rmin', 'rmax', 'silent', 'blackout', 'boost'];
+(function restoreSettings() {
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem('settings') || '{}'); } catch (e) {}
+  for (const id of SETTING_IDS) {
+    const el = document.getElementById(id);
+    if (!(id in saved)) continue;
+    if (el.type === 'checkbox') el.checked = saved[id]; else el.value = saved[id];
+  }
+  $('#boostVal').textContent = '×' + $('#boost').value;
+})();
+function saveSettings() {
+  const s = {};
+  for (const id of SETTING_IDS) {
+    const el = document.getElementById(id);
+    s[id] = el.type === 'checkbox' ? el.checked : el.value;
+  }
+  try { localStorage.setItem('settings', JSON.stringify(s)); } catch (e) {}
+}
+for (const id of SETTING_IDS) {
+  const el = document.getElementById(id);
+  el.addEventListener('change', saveSettings);
+  el.addEventListener('input', saveSettings);
+}
+
 refreshClips();
 </script>
 </body>
