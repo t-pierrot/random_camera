@@ -45,6 +45,15 @@
 <div class="row"><label>マイク</label><input type="checkbox" id="mic" checked> <span class="note">音が小さくなる時はオフに</span></div>
 <div class="row"><label>待ち時間</label><input type="number" id="wmin" value="10"> 〜 <input type="number" id="wmax" value="120"> 秒</div>
 <div class="row"><label>録画時間</label><input type="number" id="rmin" value="10"> 〜 <input type="number" id="rmax" value="60"> 秒</div>
+<div class="row"><label>無音で撮る</label>
+  <select id="silent">
+    <option value="0">なし</option>
+    <option value="0.2">5回に1回</option>
+    <option value="0.33" selected>3回に1回</option>
+    <option value="0.5">2回に1回</option>
+    <option value="1">いつも</option>
+  </select>
+</div>
 <div class="row"><label>画面を暗く</label><input type="checkbox" id="blackout" checked> <span class="note">開始後は真っ黒に。素早く2回タップで解除</span></div>
 
 <h2>開始音・終了音</h2>
@@ -209,7 +218,7 @@ function pickType() {
 const sleep = ms => new Promise(r => { wake = r; timer = setTimeout(r, ms); });
 const rand = (a, b) => (Math.min(a, b) + Math.random() * Math.abs(b - a)) * 1000;
 
-function recordFor(ms) {
+function recordFor(ms, silent = false) {
   return new Promise(res => {
     const type = pickType();
     const chunks = [];
@@ -225,7 +234,7 @@ function recordFor(ms) {
       res();
     };
     recorder.start(1000);
-    sendRec(true);
+    sendRec(true, silent);
     setStatus('録画中');
     timer = setTimeout(() => { if (recorder && recorder.state !== 'inactive') recorder.stop(); }, ms);
   });
@@ -236,10 +245,11 @@ async function loop() {
     setStatus('待機中');
     await sleep(rand(+$('#wmin').value, +$('#wmax').value));
     if (!running) break;
-    await play('start');
+    const silent = Math.random() < +$('#silent').value;  // 無音でこっそり撮る回
+    if (!silent) await play('start');
     if (!running) break;
-    await recordFor(rand(+$('#rmin').value, +$('#rmax').value));
-    await play('stop');
+    await recordFor(rand(+$('#rmin').value, +$('#rmax').value), silent);
+    if (!silent) await play('stop');
   }
   setStatus('停止しました');
 }
@@ -305,9 +315,9 @@ $('#btnClear').onclick = async () => {
 
 /* ---------- PCへ映像を送る ---------- */
 let peer = null, pcCall = null, pcData = null, isRec = false;
-function sendRec(on) {
+function sendRec(on, silent = false) {
   isRec = on;
-  if (pcData && pcData.open) pcData.send({ rec: on });
+  if (pcData && pcData.open) pcData.send({ rec: on, silent });
 }
 try { $('#pcCode').value = localStorage.getItem('pcCode') || ''; } catch (e) {}
 const pcStatus = s => $('#pcStatus').textContent = s;
