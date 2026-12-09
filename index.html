@@ -182,7 +182,6 @@ function beep(freqs) {
   }
 }
 function play(name) {
-  if (pcData && pcData.open) pcData.send({ play: name });  // PCでも同時に鳴らす
   return new Promise(res => {
     ensureCtx();
     const b = buffers[name];
@@ -328,14 +327,7 @@ function callPc() {
   if (pcCall) pcCall.close();
   if (pcData) pcData.close();
   pcData = peer.connect(code);
-  pcData.on('open', async () => {
-    pcData.send({ rec: isRec });
-    // 開始音・終了音のファイルをPCにも渡す
-    for (const name of ['start', 'stop']) {
-      const blob = await tx('sounds', 'readonly', s => s.get(name));
-      if (blob) pcData.send({ sound: name, data: await blob.arrayBuffer() });
-    }
-  });
+  pcData.on('open', () => pcData.send({ rec: isRec }));
   pcCall = peer.call(code, stream);
   pcStatus('接続中…');
   pcCall.on('stream', () => {});
