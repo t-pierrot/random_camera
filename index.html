@@ -32,7 +32,7 @@
 </style>
 </head>
 <body>
-<h1>RandomCam <span class="note" id="ver">v1209-5</span> <span class="note" id="saved"></span></h1>
+<h1>RandomCam <span class="note" id="ver">v1209-6</span> <span class="note" id="saved"></span></h1>
 
 <video id="preview" autoplay muted playsinline></video>
 <div id="status">カメラ未準備</div>
@@ -167,9 +167,16 @@ async function saveSound(name, file) {
   await loadSound(name);
   updateSoundStatus();
 }
-function updateSoundStatus() {
-  const f = n => buffers[n] ? '登録済み' : '未登録（電子音）';
-  $('#soundStatus').textContent = `開始音：${f('start')}　終了音：${f('stop')}`;
+// 保存されている音を確認して表示する（ファイル選択欄はブラウザの決まりで再読み込みすると空に戻るため）
+async function updateSoundStatus() {
+  const has = {};
+  for (const n of ['start', 'stop']) {
+    const blob = await tx('sounds', 'readonly', s => s.get(n));
+    has[n] = buffers[n] ? 'ok' : blob ? (buffers[n] === null && ctx ? 'bad' : 'ok') : 'none';
+  }
+  const f = n => has[n] === 'ok' ? '✅ 保存済み' : has[n] === 'bad' ? '⚠️ 読み込めない（電子音で代用）' : '未登録（電子音）';
+  $('#soundStatus').innerHTML = `開始音：${f('start')}<br>終了音：${f('stop')}<br>` +
+    '<span style="color:#666">※上の「ファイルを選択」が空でも、保存済みなら毎回その音が使われるよ。変えたいときだけ選び直してね</span>';
 }
 // 音量ブースト：ゲインで持ち上げて、コンプレッサーで音割れを抑える
 let outNode = null;
@@ -453,5 +460,6 @@ for (const id of SETTING_IDS) {
 }
 
 refreshClips();
+updateSoundStatus();
 </script>
 </body>
