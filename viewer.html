@@ -24,6 +24,8 @@
   <span>コード：</span><span id="code">…</span>
   <span id="status">準備中</span>
   <button id="btnRec">REC表示：オン</button>
+  <button id="btnCue">合図音：オフ</button>
+  <span>音量</span><input type="range" id="cueVol" min="0.5" max="4" step="0.5" value="2" style="width:90px">
   <button id="btnMute">音：オフ</button>
   <button id="btnFull">全画面</button>
   <button id="btnNew">コードを作り直す</button>
@@ -75,6 +77,50 @@ $('#btnRec').onclick = () => {
 };
 renderRec();
 
+/* ---------- 合図音（開始音・終了音）をPCで鳴らす ---------- */
+let actx = null, cueOn = false, cueOut = null;
+const raw = {}, bufs = {};
+async function decode(name) {
+  if (!actx || !raw[name]) return;
+  try { bufs[name] = await actx.decodeAudioData(raw[name].slice(0)); } catch (e) { bufs[name] = null; }
+}
+function cueNode() {
+  if (!cueOut) {
+    const g = actx.createGain(), comp = actx.createDynamicsCompressor();
+    comp.threshold.value = -6; comp.ratio.value = 12;
+    g.connect(comp).connect(actx.destination);
+    cueOut = g;
+  }
+  cueOut.gain.value = +$('#cueVol').value;
+  return cueOut;
+}
+function playCue(name) {
+  if (!cueOn || !actx) return;
+  const b = bufs[name];
+  if (b) {
+    const src = actx.createBufferSource();
+    src.buffer = b; src.connect(cueNode()); src.start();
+  } else {
+    let t = actx.currentTime;
+    for (const f of (name === 'start' ? [880] : [880, 660])) {
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.3, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+      o.connect(g).connect(cueNode());
+      o.start(t); o.stop(t + 0.15); t += 0.18;
+    }
+  }
+}
+$('#btnCue').onclick = async () => {
+  // ブラウザの決まりで、音はクリックしてからでないと鳴らせない
+  if (!actx) actx = new AudioContext();
+  await actx.resume();
+  cueOn = !cueOn;
+  $('#btnCue').textContent = '合図音：' + (cueOn ? 'オン' : 'オフ');
+  await decode('start'); await decode('stop');
+};
+
 function start() {
   if (peer) peer.destroy();
   localStorage.setItem('viewerId', id);
@@ -87,7 +133,12 @@ function start() {
     call.on('close', () => setStatus('切断されました（接続待ち）'));
   });
   peer.on('connection', conn => {
-    conn.on('data', d => { if (d && typeof d.rec === 'boolean') setRec(d.rec); });
+    conn.on('data', d => {
+      if (!d) return;
+      if (typeof d.rec === 'boolean') setRec(d.rec);
+      if (d.sound && d.data) { raw[d.sound] = d.data; decode(d.sound); }
+      if (d.play) playCue(d.play);
+    });
     conn.on('close', () => setRec(false));
   });
   peer.on('disconnected', () => { setStatus('再接続中…'); peer.reconnect(); });

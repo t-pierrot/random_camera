@@ -51,6 +51,7 @@
 <div class="row"><label>開始音</label><input type="file" id="startFile" accept="audio/*,.caf,.m4a"></div>
 <div class="row"><label>終了音</label><input type="file" id="stopFile" accept="audio/*,.caf,.m4a"></div>
 <div class="note" id="soundStatus"></div>
+<div class="row"><label>iPhoneの音量</label><input type="range" id="boost" min="1" max="4" step="0.5" value="2"> <span id="boostVal" class="note">×2</span></div>
 
 <h2>PCに映像を送る</h2>
 <div class="row"><label>PCのコード</label><input type="text" id="pcCode" autocapitalize="off" autocomplete="off" style="width:140px;padding:6px;font-size:16px;background:#222;color:#eee;border:1px solid #444;border-radius:6px"></div>
@@ -147,6 +148,18 @@ function updateSoundStatus() {
   const f = n => buffers[n] ? '登録済み' : '未登録（電子音）';
   $('#soundStatus').textContent = `開始音：${f('start')}　終了音：${f('stop')}`;
 }
+// 音量ブースト：ゲインで持ち上げて、コンプレッサーで音割れを抑える
+let outNode = null;
+function out() {
+  if (!outNode) {
+    const g = ctx.createGain(), comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -6; comp.ratio.value = 12;
+    g.connect(comp).connect(ctx.destination);
+    outNode = g;
+  }
+  outNode.gain.value = +$('#boost').value;
+  return outNode;
+}
 function beep(freqs) {
   let t = ctx.currentTime;
   for (const f of freqs) {
@@ -154,19 +167,20 @@ function beep(freqs) {
     o.frequency.value = f;
     g.gain.setValueAtTime(0.3, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
-    o.connect(g).connect(ctx.destination);
+    o.connect(g).connect(out());
     o.start(t); o.stop(t + 0.15);
     t += 0.18;
   }
 }
 function play(name) {
+  if (pcData && pcData.open) pcData.send({ play: name });  // PCでも同時に鳴らす
   return new Promise(res => {
     ensureCtx();
     const b = buffers[name];
     if (b) {
       const src = ctx.createBufferSource();
       src.buffer = b;
-      src.connect(ctx.destination);
+      src.connect(out());
       src.onended = res;
       src.start();
     } else {
@@ -304,7 +318,14 @@ function callPc() {
   if (pcCall) pcCall.close();
   if (pcData) pcData.close();
   pcData = peer.connect(code);
-  pcData.on('open', () => pcData.send({ rec: isRec }));
+  pcData.on('open', async () => {
+    pcData.send({ rec: isRec });
+    // 開始音・終了音のファイルをPCにも渡す
+    for (const name of ['start', 'stop']) {
+      const blob = await tx('sounds', 'readonly', s => s.get(name));
+      if (blob) pcData.send({ sound: name, data: await blob.arrayBuffer() });
+    }
+  });
   pcCall = peer.call(code, stream);
   pcStatus('接続中…');
   pcCall.on('stream', () => {});
@@ -330,6 +351,7 @@ $('#btnPc').onclick = () => {
 };
 
 /* ---------- ボタン ---------- */
+$('#boost').oninput = () => { $('#boostVal').textContent = '×' + $('#boost').value; };
 $('#startFile').onchange = e => saveSound('start', e.target.files[0]);
 $('#stopFile').onchange = e => saveSound('stop', e.target.files[0]);
 
