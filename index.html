@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<title>RandomCam</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, system-ui, sans-serif; background: #111; color: #eee;
+         padding: env(safe-area-inset-top) 12px 40px; }
+  h1 { font-size: 18px; margin: 12px 0; }
+  h2 { font-size: 15px; margin: 18px 0 8px; color: #aaa; }
+  video#preview { width: 100%; max-height: 40vh; background: #000; border-radius: 8px; object-fit: contain; }
+  .row { display: flex; align-items: center; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
+  .row label { min-width: 90px; }
+  input[type=number] { width: 70px; padding: 6px; font-size: 16px; background: #222; color: #eee; border: 1px solid #444; border-radius: 6px; }
+  select { padding: 6px; font-size: 16px; background: #222; color: #eee; border: 1px solid #444; border-radius: 6px; }
+  button { padding: 12px 16px; font-size: 16px; border: none; border-radius: 10px; background: #2a6ef5; color: #fff; }
+  button.sub { background: #333; }
+  button.danger { background: #8a2a2a; }
+  button:disabled { opacity: .4; }
+  #status { font-size: 14px; color: #8f8; min-height: 1.4em; }
+  #log { font-size: 12px; color: #f99; white-space: pre-wrap; }
+  .clip { display: flex; justify-content: space-between; align-items: center; padding: 8px; border-bottom: 1px solid #222; font-size: 14px; }
+  #viewer { width: 100%; margin-top: 8px; display: none; border-radius: 8px; }
+  #black { position: fixed; inset: 0; background: #000; z-index: 999; display: none;
+           color: #222; font-size: 12px; align-items: flex-end; justify-content: center; padding-bottom: 30px; }
+  .note { font-size: 12px; color: #888; }
+</style>
+</head>
+<body>
+<h1>RandomCam</h1>
+
+<video id="preview" autoplay muted playsinline></video>
+<div id="status">カメラ未準備</div>
+<div id="log"></div>
+
+<h2>撮影設定</h2>
+<div class="row"><label>カメラ</label>
+  <select id="facing"><option value="environment">背面</option><option value="user">前面</option></select>
+</div>
+<div class="row"><label>マイク</label><input type="checkbox" id="mic" checked> <span class="note">音が小さくなる時はオフに</span></div>
+<div class="row"><label>待ち時間</label><input type="number" id="wmin" value="10"> 〜 <input type="number" id="wmax" value="120"> 秒</div>
+<div class="row"><label>録画時間</label><input type="number" id="rmin" value="10"> 〜 <input type="number" id="rmax" value="60"> 秒</div>
+<div class="row"><label>画面を暗く</label><input type="checkbox" id="blackout" checked> <span class="note">開始後は真っ黒に。素早く2回タップで解除</span></div>
+
+<h2>開始音・終了音</h2>
+<div class="row"><label>開始音</label><input type="file" id="startFile" accept="audio/*,.caf,.m4a"></div>
+<div class="row"><label>終了音</label><input type="file" id="stopFile" accept="audio/*,.caf,.m4a"></div>
+<div class="note" id="soundStatus"></div>
+
+<h2>PCに映像を送る</h2>
+<div class="row"><label>PCのコード</label><input type="text" id="pcCode" autocapitalize="off" autocomplete="off" style="width:140px;padding:6px;font-size:16px;background:#222;color:#eee;border:1px solid #444;border-radius:6px"></div>
+<div class="row"><button id="btnPc" class="sub">PCに接続</button><span class="note" id="pcStatus">未接続</span></div>
+<div class="note">先に「カメラ準備」を押してから接続してね。</div>
+
+<div class="row" style="margin-top:16px">
+  <button id="btnCam" class="sub">カメラ準備</button>
+  <button id="btnStart" disabled>開始</button>
+  <button id="btnStop" class="danger" disabled>停止</button>
+</div>
+
+<h2>撮れた動画 <span id="count"></span></h2>
+<div class="row">
+  <button id="btnSave">まとめて保存</button>
+  <button id="btnClear" class="danger">全部削除</button>
+</div>
+<div id="clips"></div>
+<video id="viewer" controls playsinline></video>
+
+<div id="black">2回タップで解除</div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+let stream = null, ctx = null, buffers = {}, running = false, recorder = null;
+let wakeLock = null, timer = null, wake = null;
+
+/* ---------- IndexedDB ---------- */
+function openDB() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('randomcam', 1);
+    r.onupgradeneeded = () => {
+      const db = r.result;
+      db.createObjectStore('sounds');
+      db.createObjectStore('clips', { autoIncrement: true });
+    };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function tx(store, mode, fn) {
+  const db = await openDB();
+  return new Promise((res, rej) => {
+    const t = db.transaction(store, mode);
+    const req = fn(t.objectStore(store));
+    t.oncomplete = () => res(req ? req.result : undefined);
+    t.onerror = () => rej(t.error);
+  });
+}
+async function listClips() {
+  const db = await openDB();
+  return new Promise((res, rej) => {
+    const out = [];
+    const t = db.transaction('clips');
+    t.objectStore('clips').openCursor().onsuccess = e => {
+      const c = e.target.result;
+      if (c) { out.push({ key: c.key, ...c.value }); c.continue(); }
+    };
+    t.oncomplete = () => res(out);
+    t.onerror = () => rej(t.error);
+  });
+}
+
+/* ---------- 表示 ---------- */
+const setStatus = s => $('#status').textContent = s;
+const log = s => $('#log').textContent = s;
+const pad = n => String(n).padStart(2, '0');
+
+/* ---------- 音 ---------- */
+function ensureCtx() {
+  if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+  if (ctx.state === 'suspended') ctx.resume();
+}
+async function loadSound(name) {
+  const blob = await tx('sounds', 'readonly', s => s.get(name));
+  if (!blob) { buffers[name] = null; return; }
+  try {
+    buffers[name] = await ctx.decodeAudioData(await blob.arrayBuffer());
+  } catch (e) {
+    buffers[name] = null;
+    log(name + ' の音声を読み込めなかったので電子音を使います');
+  }
+}
+async function saveSound(name, file) {
+  if (!file) return;
+  const blob = new Blob([await file.arrayBuffer()], { type: file.type });
+  await tx('sounds', 'readwrite', s => s.put(blob, name));
+  ensureCtx();
+  await loadSound(name);
+  updateSoundStatus();
+}
+function updateSoundStatus() {
+  const f = n => buffers[n] ? '登録済み' : '未登録（電子音）';
+  $('#soundStatus').textContent = `開始音：${f('start')}　終了音：${f('stop')}`;
+}
+function beep(freqs) {
+  let t = ctx.currentTime;
+  for (const f of freqs) {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = f;
+    g.gain.setValueAtTime(0.3, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+    o.connect(g).connect(ctx.destination);
+    o.start(t); o.stop(t + 0.15);
+    t += 0.18;
+  }
+}
+function play(name) {
+  return new Promise(res => {
+    ensureCtx();
+    const b = buffers[name];
+    if (b) {
+      const src = ctx.createBufferSource();
+      src.buffer = b;
+      src.connect(ctx.destination);
+      src.onended = res;
+      src.start();
+    } else {
+      beep(name === 'start' ? [880] : [880, 660]);
+      setTimeout(res, 400);
+    }
+  });
+}
+
+/* ---------- カメラ ---------- */
+async function initCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: $('#facing').value, width: { ideal: 1920 }, height: { ideal: 1080 } },
+    audio: $('#mic').checked
+  });
+  $('#preview').srcObject = stream;
+}
+function pickType() {
+  for (const t of ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm'])
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(t)) return t;
+  return '';
+}
+
+/* ---------- ランダム録画ループ ---------- */
+const sleep = ms => new Promise(r => { wake = r; timer = setTimeout(r, ms); });
+const rand = (a, b) => (Math.min(a, b) + Math.random() * Math.abs(b - a)) * 1000;
+
+function recordFor(ms) {
+  return new Promise(res => {
+    const type = pickType();
+    const chunks = [];
+    recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    recorder.onstop = async () => {
+      const blobType = recorder.mimeType || type || 'video/mp4';
+      const blob = new Blob(chunks, { type: blobType });
+      recorder = null;
+      sendRec(false);
+      if (blob.size) await tx('clips', 'readwrite', s => s.add({ blob, date: Date.now(), type: blobType }));
+      await refreshClips();
+      res();
+    };
+    recorder.start(1000);
+    sendRec(true);
+    setStatus('録画中');
+    timer = setTimeout(() => { if (recorder && recorder.state !== 'inactive') recorder.stop(); }, ms);
+  });
+}
+
+async function loop() {
+  while (running) {
+    setStatus('待機中');
+    await sleep(rand(+$('#wmin').value, +$('#wmax').value));
+    if (!running) break;
+    await play('start');
+    if (!running) break;
+    await recordFor(rand(+$('#rmin').value, +$('#rmax').value));
+    await play('stop');
+  }
+  setStatus('停止しました');
+}
+
+async function keepAwake() {
+  try { wakeLock = await navigator.wakeLock.request('screen'); } catch (e) { /* 非対応なら自動ロックを「なし」に */ }
+}
+document.addEventListener('visibilitychange', () => {
+  if (running && document.visibilityState === 'visible') keepAwake();
+});
+
+/* ---------- 画面を暗く ---------- */
+let lastTap = 0;
+$('#black').addEventListener('touchend', e => {
+  e.preventDefault();
+  const now = Date.now();
+  if (now - lastTap < 400) $('#black').style.display = 'none';
+  lastTap = now;
+});
+
+/* ---------- 動画一覧と保存 ---------- */
+function fileName(c) {
+  const d = new Date(c.date);
+  const ext = (c.type || '').includes('webm') ? 'webm' : 'mp4';
+  return `clip_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.${ext}`;
+}
+async function refreshClips() {
+  const clips = await listClips();
+  $('#count').textContent = `（${clips.length}本）`;
+  const box = $('#clips');
+  box.innerHTML = '';
+  for (const c of clips) {
+    const div = document.createElement('div');
+    div.className = 'clip';
+    const d = new Date(c.date);
+    div.innerHTML = `<span>${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}　${(c.blob.size / 1048576).toFixed(1)}MB</span>`;
+    const btn = document.createElement('button');
+    btn.className = 'sub'; btn.textContent = '見る';
+    btn.onclick = () => { const v = $('#viewer'); v.src = URL.createObjectURL(c.blob); v.style.display = 'block'; v.play(); };
+    div.appendChild(btn);
+    box.appendChild(div);
+  }
+}
+$('#btnSave').onclick = async () => {
+  const clips = await listClips();
+  if (!clips.length) { log('保存する動画がありません'); return; }
+  const files = clips.map(c => new File([c.blob], fileName(c), { type: c.type || 'video/mp4' }));
+  if (navigator.canShare && navigator.canShare({ files })) {
+    try { await navigator.share({ files }); } catch (e) { /* キャンセル */ }
+  } else {
+    for (const f of files) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(f); a.download = f.name; a.click();
+    }
+  }
+};
+$('#btnClear').onclick = async () => {
+  if (!confirm('撮った動画を全部削除しますか？（保存済みのものは消えません）')) return;
+  await tx('clips', 'readwrite', s => s.clear());
+  $('#viewer').style.display = 'none';
+  await refreshClips();
+};
+
+/* ---------- PCへ映像を送る ---------- */
+let peer = null, pcCall = null, pcData = null, isRec = false;
+function sendRec(on) {
+  isRec = on;
+  if (pcData && pcData.open) pcData.send({ rec: on });
+}
+try { $('#pcCode').value = localStorage.getItem('pcCode') || ''; } catch (e) {}
+const pcStatus = s => $('#pcStatus').textContent = s;
+
+function callPc() {
+  const code = $('#pcCode').value.trim();
+  if (!code || !stream || !peer || !peer.open) return;
+  if (pcCall) pcCall.close();
+  if (pcData) pcData.close();
+  pcData = peer.connect(code);
+  pcData.on('open', () => pcData.send({ rec: isRec }));
+  pcCall = peer.call(code, stream);
+  pcStatus('接続中…');
+  pcCall.on('stream', () => {});
+  pcCall.peerConnection && pcCall.peerConnection.addEventListener('connectionstatechange', () => {
+    const st = pcCall && pcCall.peerConnection.connectionState;
+    if (st === 'connected') pcStatus('PCに送信中');
+    if (st === 'failed' || st === 'disconnected') pcStatus('切断されました');
+  });
+  pcCall.on('close', () => pcStatus('切断されました'));
+  pcCall.on('error', e => pcStatus('エラー：' + e.type));
+}
+
+$('#btnPc').onclick = () => {
+  const code = $('#pcCode').value.trim();
+  if (!code) { pcStatus('PCのコードを入れてね'); return; }
+  if (!stream) { pcStatus('先に「カメラ準備」を押してね'); return; }
+  if (typeof Peer === 'undefined') { pcStatus('通信ライブラリを読み込めませんでした'); return; }
+  try { localStorage.setItem('pcCode', code); } catch (e) {}
+  if (peer && peer.open) { callPc(); return; }
+  peer = new Peer();
+  peer.on('open', callPc);
+  peer.on('error', e => pcStatus('エラー：' + e.type));
+};
+
+/* ---------- ボタン ---------- */
+$('#startFile').onchange = e => saveSound('start', e.target.files[0]);
+$('#stopFile').onchange = e => saveSound('stop', e.target.files[0]);
+
+$('#btnCam').onclick = async () => {
+  try {
+    ensureCtx();
+    await loadSound('start'); await loadSound('stop'); updateSoundStatus();
+    await initCamera();
+    if (pcCall) callPc();  // カメラを切り替えたらPCにもつなぎ直す
+    if (!window.MediaRecorder) { log('このブラウザは録画に対応していません'); return; }
+    setStatus('準備OK');
+    $('#btnStart').disabled = false;
+  } catch (e) {
+    log('カメラを起動できませんでした：' + e.message);
+  }
+};
+$('#btnStart').onclick = async () => {
+  if (!stream) return;
+  ensureCtx();
+  running = true;
+  $('#btnStart').disabled = true; $('#btnStop').disabled = false; $('#btnCam').disabled = true;
+  await keepAwake();
+  if ($('#blackout').checked) $('#black').style.display = 'flex';
+  loop();
+};
+$('#btnStop').onclick = () => {
+  running = false;
+  clearTimeout(timer);
+  if (wake) wake();
+  if (recorder && recorder.state !== 'inactive') recorder.stop();
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+  $('#btnStart').disabled = false; $('#btnStop').disabled = true; $('#btnCam').disabled = false;
+};
+
+refreshClips();
+</script>
+</body>

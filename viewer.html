@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RandomCam Viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #ccc; font-family: system-ui, sans-serif; }
+  video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
+  #bar { position: fixed; top: 0; left: 0; right: 0; padding: 10px 14px; display: flex; gap: 14px; align-items: center;
+         background: rgba(0,0,0,.6); font-size: 14px; transition: opacity .3s; }
+  #bar.hide { opacity: 0; }
+  #code { font-size: 22px; font-weight: bold; letter-spacing: 2px; color: #fff; user-select: all; }
+  #rec { position: fixed; top: 60px; right: 24px; display: none; align-items: center; gap: 10px;
+         font: bold 28px/1 system-ui, sans-serif; color: #fff; text-shadow: 0 0 4px #000; }
+  #rec .dot { width: 22px; height: 22px; border-radius: 50%; background: #e00; animation: blink 1s steps(1) infinite; }
+  #rec .time { font-variant-numeric: tabular-nums; font-weight: normal; font-size: 24px; }
+  @keyframes blink { 50% { opacity: 0; } }
+  button { padding: 6px 12px; font-size: 14px; border: none; border-radius: 6px; background: #333; color: #eee; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <span>コード：</span><span id="code">…</span>
+  <span id="status">準備中</span>
+  <button id="btnRec">REC表示：オン</button>
+  <button id="btnMute">音：オフ</button>
+  <button id="btnFull">全画面</button>
+  <button id="btnNew">コードを作り直す</button>
+</div>
+<video id="v" autoplay playsinline muted></video>
+<div id="rec"><span class="dot"></span>REC <span class="time" id="recTime">00:00</span></div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const v = $('#v');
+const setStatus = s => $('#status').textContent = s;
+
+function newId() {
+  const c = 'abcdefghjkmnpqrstuvwxyz23456789';
+  let s = 'rc-';
+  for (let i = 0; i < 8; i++) s += c[Math.floor(Math.random() * c.length)];
+  return s;
+}
+let id = localStorage.getItem('viewerId') || newId();
+let peer = null;
+
+/* ---------- RECマーク ---------- */
+let showRec = localStorage.getItem('showRec') !== 'off';
+let recOn = false, recStart = 0, recTimer = null;
+const pad = n => String(n).padStart(2, '0');
+function renderRec() {
+  $('#rec').style.display = (showRec && recOn) ? 'flex' : 'none';
+  $('#btnRec').textContent = 'REC表示：' + (showRec ? 'オン' : 'オフ');
+}
+function setRec(on) {
+  if (on === recOn) return;
+  recOn = on;
+  clearInterval(recTimer);
+  if (on) {
+    recStart = Date.now();
+    $('#recTime').textContent = '00:00';
+    recTimer = setInterval(() => {
+      const s = Math.floor((Date.now() - recStart) / 1000);
+      $('#recTime').textContent = `${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
+    }, 500);
+  }
+  renderRec();
+}
+$('#btnRec').onclick = () => {
+  showRec = !showRec;
+  localStorage.setItem('showRec', showRec ? 'on' : 'off');
+  renderRec();
+};
+renderRec();
+
+function start() {
+  if (peer) peer.destroy();
+  localStorage.setItem('viewerId', id);
+  $('#code').textContent = id;
+  peer = new Peer(id);
+  peer.on('open', () => setStatus('iPhoneからの接続待ち'));
+  peer.on('call', call => {
+    call.answer();  // こちらからは何も送らない
+    call.on('stream', s => { v.srcObject = s; v.play().catch(() => {}); setStatus('受信中'); });
+    call.on('close', () => setStatus('切断されました（接続待ち）'));
+  });
+  peer.on('connection', conn => {
+    conn.on('data', d => { if (d && typeof d.rec === 'boolean') setRec(d.rec); });
+    conn.on('close', () => setRec(false));
+  });
+  peer.on('disconnected', () => { setStatus('再接続中…'); peer.reconnect(); });
+  peer.on('error', e => {
+    if (e.type === 'unavailable-id') { id = newId(); start(); return; }
+    setStatus('エラー：' + e.type);
+  });
+}
+
+$('#btnMute').onclick = () => {
+  v.muted = !v.muted;
+  $('#btnMute').textContent = v.muted ? '音：オフ' : '音：オン';
+};
+$('#btnFull').onclick = () => document.documentElement.requestFullscreen && document.documentElement.requestFullscreen();
+$('#btnNew').onclick = () => { id = newId(); start(); };
+
+// 3秒操作がなければ上のバーを隠す
+let hideTimer;
+function showBar() {
+  $('#bar').classList.remove('hide');
+  clearTimeout(hideTimer);
+  hideTimer = setTimeout(() => $('#bar').classList.add('hide'), 3000);
+}
+document.addEventListener('mousemove', showBar);
+showBar();
+
+start();
+</script>
+</body>
+</html>
