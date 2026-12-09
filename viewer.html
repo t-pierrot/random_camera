@@ -7,9 +7,9 @@
 <style>
   html, body { margin: 0; height: 100%; background: #000; color: #ccc; font-family: system-ui, sans-serif; overflow: hidden; }
   #stage { position: fixed; inset: 0; overflow: hidden; }
-  #v { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; will-change: transform, filter; }
-  #vignette { position: fixed; inset: 0; pointer-events: none; z-index: 5; display: none; }
-  #dark { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; z-index: 6; transition: opacity .25s; }
+  /* 映像そのものは見えない所で再生して、演出をかけたものをキャンバスに描く（キャンバスごと録画できるように） */
+  #v { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
+  #cv { position: absolute; inset: 0; width: 100%; height: 100%; display: block; background: #000; }
   #mark { position: fixed; width: 26px; height: 26px; margin: -13px 0 0 -13px; border: 2px solid #0f0; border-radius: 50%;
           pointer-events: none; z-index: 7; display: none; }
 
@@ -46,9 +46,8 @@
 </style>
 </head>
 <body>
-<div id="stage"><video id="v" autoplay playsinline muted></video></div>
-<div id="vignette"></div>
-<div id="dark"></div>
+<video id="v" autoplay playsinline muted></video>
+<div id="stage"><canvas id="cv"></canvas></div>
 <div id="mark"></div>
 <div id="rec"><span class="dot"></span>REC <span class="time" id="recTime">00:00</span></div>
 
@@ -92,6 +91,15 @@
   </div>
 
   <div class="group">
+    <label><input type="checkbox" data-cfg="pcRecord"> PCでも録画する（演出込み）</label>
+    <div style="margin-left:22px">
+      <button id="btnDir">保存先フォルダを選ぶ</button>
+      <div class="note" id="dirName">未選択（ダウンロードフォルダに保存）</div>
+    </div>
+    <div class="note">iPhoneが録画している間だけ、PCで見えている画面をそのまま録画するよ。録画中はこのタブを表に出したままにしてね。</div>
+  </div>
+
+  <div class="group">
     <div>映像をクリックして決めるもの</div>
     <label><input type="radio" name="clickTarget" value="zoom"> ズームで寄る場所</label>
     <label><input type="radio" name="clickTarget" value="circle"> 円の位置</label>
@@ -126,6 +134,7 @@ const cfg = Object.assign({
   shake: true, shakeAmp: 1,
   focus: true, focusAmp: 1.5,
   hide: true,
+  pcRecord: false,
   clickTarget: 'zoom'
 }, store.get('cfg2', {}));
 const save = () => store.set('cfg2', cfg);
@@ -142,10 +151,10 @@ document.querySelectorAll('[data-cfg]').forEach(el => {
   const show = () => { const s = document.querySelector(`[data-val="${k}"]`); if (s) s.textContent = fmt[k](cfg[k]); };
   if (el.type === 'checkbox') {
     el.checked = cfg[k];
-    el.onchange = () => { cfg[k] = el.checked; save(); drawVignette(); };
+    el.onchange = () => { cfg[k] = el.checked; save(); };
   } else {
     el.value = cfg[k]; show();
-    el.oninput = () => { cfg[k] = +el.value; show(); save(); drawVignette(); };
+    el.oninput = () => { cfg[k] = +el.value; show(); save(); };
   }
 });
 document.querySelectorAll('[name=clickTarget]').forEach(r => {
@@ -162,25 +171,18 @@ $('#btnFx').onclick = () => togglePanel('#fxPanel');
 $('#btnLog').onclick = () => togglePanel('#logPanel');
 $('#btnLogClose').onclick = () => $('#logPanel').style.display = 'none';
 
-/* ================= 円形の縁取り ================= */
-function drawVignette() {
-  const el = $('#vignette');
-  el.style.display = cfg.vignette ? 'block' : 'none';
-  if (!cfg.vignette) return;
-  const s = Math.min(innerWidth, innerHeight);
-  const r = s * cfg.vSize / 2;
-  const f = s * cfg.vFeather;
-  const inner = Math.max(0, r - f / 2), outer = r + f / 2;
-  el.style.background = `radial-gradient(circle at ${cfg.vx * 100}% ${cfg.vy * 100}%,
-    rgba(0,0,0,0) ${inner}px, rgba(0,0,0,.55) ${(inner + outer) / 2}px, #000 ${outer}px)`;
+/* ================= キャンバス ================= */
+const cv = $('#cv'), g = cv.getContext('2d');
+function resizeCanvas() {
+  if (pcRec && pcRec.state === 'recording') return;  // 録画中に大きさを変えると動画が壊れるので待つ
+  cv.width = innerWidth; cv.height = innerHeight;
 }
-addEventListener('resize', drawVignette);
-drawVignette();
+addEventListener('resize', resizeCanvas);
 
 // 映像をクリックして、ズーム先か円の位置を決める
 $('#stage').addEventListener('click', e => {
   const x = e.clientX / innerWidth, y = e.clientY / innerHeight;
-  if (cfg.clickTarget === 'circle') { cfg.vx = x; cfg.vy = y; drawVignette(); }
+  if (cfg.clickTarget === 'circle') { cfg.vx = x; cfg.vy = y; }
   else { cfg.zx = x; cfg.zy = y; }
   save();
   const m = $('#mark');
@@ -189,13 +191,14 @@ $('#stage').addEventListener('click', e => {
 });
 
 /* ================= 映像の動き ================= */
-const st = { z: 1, zT: 1, blur: 0, blurT: 0 };
+const st = { z: 1, zT: 1, blur: 0, blurT: 0, dark: 0, darkT: 0 };
 let origin = { x: cfg.zx, y: cfg.zy };
 
 function frame(now) {
   const t = now / 1000;
   st.z += (st.zT - st.z) * 0.015;
   st.blur += (st.blurT - st.blur) * 0.18;
+  st.dark += (st.darkT - st.dark) * 0.25;
 
   let sx = 0, sy = 0, rot = 0, base = 1;
   if (cfg.shake) {
@@ -205,12 +208,48 @@ function frame(now) {
     rot = a * (0.35 * Math.sin(t * 0.7) + 0.15 * Math.sin(t * 2.3));
     base = 1 + 0.03 * a;  // 揺れで画面の端が見えないよう少し拡大
   }
-  v.style.transformOrigin = `${origin.x * 100}% ${origin.y * 100}%`;
-  v.style.transform = `translate(${sx}px, ${sy}px) rotate(${rot}deg) scale(${base * st.z})`;
-  v.style.filter = st.blur > 0.05 ? `blur(${st.blur.toFixed(2)}px)` : '';
+  const W = cv.width, H = cv.height;
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.filter = 'none';
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, W, H);
+
+  // 映像（画面に収まる大きさで中央に置き、ズーム・手ブレ・ピントをかける）
+  if (v.videoWidth) {
+    const s = Math.min(W / v.videoWidth, H / v.videoHeight);
+    const dw = v.videoWidth * s, dh = v.videoHeight * s;
+    const ox = origin.x * W, oy = origin.y * H, k = base * st.z;
+    g.translate(sx + ox, sy + oy);
+    g.rotate(rot * Math.PI / 180);
+    g.scale(k, k);
+    g.translate(-ox, -oy);
+    if (st.blur > 0.05) g.filter = `blur(${st.blur.toFixed(2)}px)`;
+    g.drawImage(v, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.filter = 'none';
+  }
+
+  // 円形の縁取り
+  if (cfg.vignette) {
+    const s = Math.min(W, H);
+    const r = s * cfg.vSize / 2, f = s * cfg.vFeather;
+    const inner = Math.max(0, r - f / 2), outer = r + f / 2;
+    const cx = cfg.vx * W, cy = cfg.vy * H;
+    const grad = g.createRadialGradient(cx, cy, inner, cx, cy, outer);
+    grad.addColorStop(0, 'rgba(0,0,0,0)');
+    grad.addColorStop(0.5, 'rgba(0,0,0,.55)');
+    grad.addColorStop(1, '#000');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, W, H);
+  }
+
+  // レンズを隠す
+  if (st.dark > 0.01) {
+    g.fillStyle = `rgba(0,0,0,${st.dark.toFixed(3)})`;
+    g.fillRect(0, 0, W, H);
+  }
   requestAnimationFrame(frame);
 }
-requestAnimationFrame(frame);
 
 function every(minS, maxS, fn) {
   const go = () => setTimeout(() => { fn(); go(); }, rnd(minS, maxS) * 1000);
@@ -237,9 +276,77 @@ every(20, 50, () => {
 // レンズを隠す
 every(40, 120, () => {
   if (!cfg.hide) return;
-  $('#dark').style.opacity = 0.97;
-  setTimeout(() => { $('#dark').style.opacity = 0; }, rnd(0.6, 1.8) * 1000);
+  st.darkT = 0.97;
+  setTimeout(() => { st.darkT = 0; }, rnd(0.6, 1.8) * 1000);
 });
+
+/* ================= PCでも録画（演出込み） ================= */
+let pcRec = null, dirHandle = null;
+function pickPcType() {
+  for (const t of ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1', 'video/mp4',
+                   'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'])
+    if (MediaRecorder.isTypeSupported(t)) return t;
+  return '';
+}
+function startPcRec() {
+  if (!cfg.pcRecord || !v.videoWidth || (pcRec && pcRec.state === 'recording')) return;
+  const cs = cv.captureStream(30);
+  if (v.srcObject) v.srcObject.getAudioTracks().forEach(tr => cs.addTrack(tr));  // iPhoneのマイクの音も入れる
+  const type = pickPcType();
+  const opts = { videoBitsPerSecond: 8000000 };
+  if (type) opts.mimeType = type;
+  const chunks = [], startedAt = Date.now();
+  const rec = new MediaRecorder(cs, opts);
+  rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.onstop = () => {
+    cs.getVideoTracks().forEach(tr => tr.stop());
+    savePcClip(new Blob(chunks, { type: rec.mimeType || type || 'video/webm' }), startedAt);
+    resizeCanvas();
+  };
+  rec.start(1000);
+  pcRec = rec;
+}
+function stopPcRec() {
+  if (pcRec && pcRec.state !== 'inactive') pcRec.stop();
+}
+async function savePcClip(blob, t) {
+  if (!blob.size) return;
+  const d = new Date(t);
+  const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+  const name = `randomcam_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_` +
+               `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.${ext}`;
+  if (dirHandle) {
+    try {
+      const fh = await dirHandle.getFileHandle(name, { create: true });
+      const w = await fh.createWritable();
+      await w.write(blob); await w.close();
+      flash('PCに保存しました：' + name);
+      return;
+    } catch (e) { /* 失敗したらダウンロードに切り替える */ }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  flash('ダウンロードしました：' + name);
+}
+$('#btnDir').onclick = async () => {
+  if (!window.showDirectoryPicker) { alert('このブラウザはフォルダ選択に対応していないので、ダウンロードフォルダに保存するよ（ChromeかEdgeなら選べる）'); return; }
+  try {
+    dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    $('#dirName').textContent = '保存先：' + dirHandle.name;
+  } catch (e) { /* キャンセル */ }
+};
+let flashTimer;
+function flash(msg) {
+  const prev = $('#status').dataset.base || $('#status').textContent;
+  $('#status').dataset.base = prev;
+  $('#status').textContent = msg;
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { $('#status').textContent = $('#status').dataset.base; delete $('#status').dataset.base; }, 4000);
+}
+
+resizeCanvas();
+requestAnimationFrame(frame);
 
 /* ================= 記録 ================= */
 let log = store.get('recLog', []);
@@ -286,6 +393,7 @@ function setRec(on, silent) {
   if (on === recOn) return;
   recOn = on;
   logRec(on, silent);
+  if (on) startPcRec(); else stopPcRec();
   clearInterval(recTimer);
   if (on) {
     recStart = Date.now();
