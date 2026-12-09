@@ -32,7 +32,7 @@
 </style>
 </head>
 <body>
-<h1>RandomCam</h1>
+<h1>RandomCam <span class="note" id="ver">v1209-4</span> <span class="note" id="saved"></span></h1>
 
 <video id="preview" autoplay muted playsinline></video>
 <div id="status">カメラ未準備</div>
@@ -415,7 +415,14 @@ function saveSettings() {
     const el = document.getElementById(id);
     s[id] = el.type === 'checkbox' ? el.checked : el.value;
   }
-  try { localStorage.setItem('settings', JSON.stringify(s)); } catch (e) {}
+  try {
+    localStorage.setItem('settings', JSON.stringify(s));
+    $('#saved').textContent = '設定を保存しました';
+    clearTimeout(saveSettings.t);
+    saveSettings.t = setTimeout(() => $('#saved').textContent = '', 1500);
+  } catch (e) {
+    $('#saved').textContent = '設定を保存できませんでした';
+  }
 }
 for (const id of SETTING_IDS) {
   const el = document.getElementById(id);
