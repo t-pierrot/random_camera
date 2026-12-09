@@ -32,7 +32,7 @@
 </style>
 </head>
 <body>
-<h1>RandomCam <span class="note" id="ver">v1209-4</span> <span class="note" id="saved"></span></h1>
+<h1>RandomCam <span class="note" id="ver">v1209-5</span> <span class="note" id="saved"></span></h1>
 
 <video id="preview" autoplay muted playsinline></video>
 <div id="status">カメラ未準備</div>
@@ -53,6 +53,14 @@
     <option value="0.5">2回に1回</option>
     <option value="1">いつも</option>
   </select>
+</div>
+<div class="row"><label>録画中のライト</label>
+  <select id="light">
+    <option value="off">つけない</option>
+    <option value="sound">音ありの回だけ</option>
+    <option value="always">いつも</option>
+  </select>
+  <span class="note">背面カメラのときだけ</span>
 </div>
 <div class="row"><label>画面を暗く</label><input type="checkbox" id="blackout" checked> <span class="note">開始後は真っ黒に。素早く2回タップで解除</span></div>
 
@@ -223,6 +231,17 @@ function pickType() {
 const sleep = ms => new Promise(r => { wake = r; timer = setTimeout(r, ms); });
 const rand = (a, b) => (Math.min(a, b) + Math.random() * Math.abs(b - a)) * 1000;
 
+// 背面カメラのライト（iOS 17.5以降のSafariで動くはず）
+async function setLight(on) {
+  const track = stream && stream.getVideoTracks()[0];
+  if (!track) return;
+  try {
+    await track.applyConstraints({ advanced: [{ torch: on }] });
+  } catch (e) {
+    if (on) log('この端末ではライトを操作できませんでした');
+  }
+}
+
 function recordFor(ms, silent = false) {
   return new Promise(res => {
     const type = pickType();
@@ -234,12 +253,15 @@ function recordFor(ms, silent = false) {
       const blob = new Blob(chunks, { type: blobType });
       recorder = null;
       sendRec(false);
+      setLight(false);
       if (blob.size) await tx('clips', 'readwrite', s => s.add({ blob, date: Date.now(), type: blobType }));
       await refreshClips();
       res();
     };
     recorder.start(1000);
     sendRec(true, silent);
+    const mode = $('#light').value;
+    if (mode === 'always' || (mode === 'sound' && !silent)) setLight(true);
     setStatus('録画中');
     timer = setTimeout(() => { if (recorder && recorder.state !== 'inactive') recorder.stop(); }, ms);
   });
@@ -398,7 +420,7 @@ $('#btnStop').onclick = () => {
 };
 
 /* ---------- 設定の保存 ---------- */
-const SETTING_IDS = ['facing', 'mic', 'wmin', 'wmax', 'rmin', 'rmax', 'silent', 'blackout', 'boost'];
+const SETTING_IDS = ['facing', 'mic', 'wmin', 'wmax', 'rmin', 'rmax', 'silent', 'light', 'blackout', 'boost'];
 (function restoreSettings() {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem('settings') || '{}'); } catch (e) {}
